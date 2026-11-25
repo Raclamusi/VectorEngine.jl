@@ -124,9 +124,10 @@ end
 
 @device_override Base.:(^)(x::Float64, y::Float64) = ccall("extern pow", llvmcall, Cdouble, (Cdouble, Cdouble), x, y)
 @device_override Base.:(^)(x::Float32, y::Float32) = ccall("extern powf", llvmcall, Cfloat, (Cfloat, Cfloat), x, y)
-@device_override Base.:(^)(x, y::Integer) = x ^ convert(typeof(x), y)
+@device_override Base.:(^)(x::AbstractFloat, y::Integer) = x ^ convert(typeof(x), y)
+@device_override Base.:(^)(x::Integer, y::Integer) = float(x) ^ float(y)
 
-@device_override Base.FastMath.pow_fast(x, y::Integer) = x ^ convert(typeof(x), y)
+@device_override Base.FastMath.pow_fast(x, y) = x ^ y
 
 @device_override @inline function Base.literal_pow(::typeof(^), x, ::Val{p}) where {p}
     p <= -2 && return x ^ p
