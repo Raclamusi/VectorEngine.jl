@@ -127,7 +127,7 @@ end
 @device_override Base.:(^)(x::AbstractFloat, y::Integer) = x ^ convert(typeof(x), y)
 @device_override Base.:(^)(x::Integer, y::Integer) = float(x) ^ float(y)
 
-@device_override Base.FastMath.pow_fast(x, y) = x ^ y
+@device_override Base.FastMath.pow_fast(x, y::Integer) = x ^ y
 
 @device_override @inline function Base.literal_pow(::typeof(^), x, ::Val{p}) where {p}
     p <= -2 && return x ^ p
