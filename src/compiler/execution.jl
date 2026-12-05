@@ -478,11 +478,140 @@ function replace_gather_scatter_with_strided_access!(mod::LLVM.Module)
     return changed
 end
 
+function dfs_phi!(inst::LLVM.Instruction, visited::Set{LLVM.Instruction})
+    for u in uses(inst)
+        inst2 = user(u)
+        if inst2 in visited
+            return
+        end
+        push!(visited, inst2)
+        if inst2 isa LLVM.PHIInst
+            dfs_phi!(inst2, visited)
+        end
+    end
+end
+
+function recursive_users(inst::LLVM.Instruction)
+    visited = Set{LLVM.Instruction}()
+    dfs_phi!(inst, visited)
+    return visited
+end
+
+function optimize_reduction_loops!(mod::LLVM.Module)
+    funcs = functions(mod)
+    changed = false
+    for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
+        try
+            inst::LLVM.CallInst
+            reduce_func = called_value(inst)
+            m = match(r"llvm\.vector\.reduce\.(add|mul|fadd|fmul)\..+", LLVM.name(reduce_func))
+            if m === nothing
+                continue
+            end
+            op_str, = m.captures
+            is_float = startswith(op_str, "f")
+            op_kind = endswith(op_str, "add") ? :add : :mul
+            is_init_constant = constant -> if is_float
+                constant isa LLVM.ConstantFP || return false
+                return convert(Float64, constant) == (op_kind == :add ? 0.0 : 1.0)
+            else
+                constant isa LLVM.ConstantInt || return false
+                return convert(Int, constant) == (op_kind == :add ? 0 : 1)
+            end
+            if is_float
+                reduce_start, reduce_a = operands(inst)
+                is_init_constant(reduce_start) || continue
+            else
+                reduce_a, = operands(inst)
+            end
+            vec_ty = llvmtype(reduce_a)
+            users = recursive_users(inst)
+            phi_users = filter(x -> x isa LLVM.PHIInst, users)
+            nonphi_users = setdiff(users, phi_users)
+            ie, = filter(nonphi_users) do user
+                user isa LLVM.InsertElementInst || return false
+                llvmtype(user) == vec_ty || return false
+                val, elt, idx = operands(user)
+                elt isa LLVM.PHIInst || return false
+                idx isa LLVM.ConstantInt || return false
+                op_kind == :add && val isa LLVM.ConstantAggregateZero && return true
+                a = if val isa LLVM.ConstantDataVector
+                    to_constant_array(val)
+                elseif val isa LLVM.ConstantVector
+                    collect(operands(val))
+                else
+                    return false
+                end
+                deleteat!(a, convert(Int, idx) + 1)
+                all(x -> x == a[1], a) || return false
+                return is_init_constant(a[1])
+            end
+            init_insts = Set(Iterators.flatten(operands(x) for x in phi_users))
+            setdiff!(init_insts, users)
+            delete!(init_insts, inst)
+            init_inst, = init_insts
+            end_insts = setdiff(nonphi_users, (ie,))
+            if any(x -> !isdisjoint(operands(x), end_insts), users)
+                continue
+            end
+            LLVM.Builder(LLVM.context(mod)) do builder
+                if init_inst isa LLVM.Instruction
+                    position!(builder, init_inst)
+                else
+                    position!(builder, terminator(entry(f)))
+                end
+                val, elt, idx = operands(ie)
+                new_ie = insert_element!(builder, val, init_inst, idx)
+                scalar_to_vector = Dict(inst => reduce_a, init_inst => new_ie)
+                for phi in phi_users
+                    position!(builder, phi)
+                    new_phi = phi!(builder, vec_ty, "$(LLVM.name(phi)).vec")
+                    scalar_to_vector[phi] = new_phi
+                end
+                for phi in phi_users
+                    new_phi = scalar_to_vector[phi]
+                    append!(LLVM.incoming(new_phi), [(scalar_to_vector[u], b) for (u, b) in LLVM.incoming(phi)])
+                end
+                replace_uses!(ie, scalar_to_vector[elt])
+                for end_inst in end_insts
+                    for old_operand in operands(end_inst)
+                        if haskey(scalar_to_vector, old_operand)
+                            position!(builder, old_operand)
+                            new_reduce_call = call!(builder, reduce_func, [
+                                (is_float ? [reduce_start] : [])...,
+                                scalar_to_vector[old_operand]])
+                            callconv!(new_reduce_call, callconv(inst))
+                            replace_uses!(old_operand, new_reduce_call)
+                        end
+                    end
+                end
+            end
+            changed = true
+        catch e
+            if e isa TypeError || e isa BoundsError || e isa ArgumentError
+                continue
+            else
+                rethrow(e)
+            end
+        end
+    end
+    return changed
+end
+
 function fast_loop_vectorize!(pm::LLVM.PassManager)
     rv_loop_vectorize!(pm)
+    loop_load_elimination!(pm)
+    instruction_combining!(pm)
+    cfgsimplification!(pm;
+        forward_switch_cond_to_phi=true,
+        convert_switch_to_lookup_table=true,
+        need_canonical_loop=true,
+        hoist_common_insts=true)
+    dce!(pm)
     add!(pm, LLVM.ModulePass("ReplaceVectorMathCalls", replace_vector_math_calls!))
     add!(pm, LLVM.ModulePass("ReplaceVectorSelectionsWithIntrinsics", replace_vector_selections_with_intrinsics!))
     add!(pm, LLVM.ModulePass("ReplaceGatherScatterWithStridedAccess", replace_gather_scatter_with_strided_access!))
+    add!(pm, LLVM.ModulePass("OptimizeReductionLoops", optimize_reduction_loops!))
     add!(pm, LLVM.ModulePass("ForceFastMath", force_fast_math!))
 end
 
