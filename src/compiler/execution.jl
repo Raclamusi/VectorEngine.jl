@@ -556,7 +556,7 @@ function optimize_reduction_loops!(mod::LLVM.Module)
             end
             LLVM.Builder(LLVM.context(mod)) do builder
                 if init_inst isa LLVM.Instruction
-                    position!(builder, init_inst)
+                    position!(builder, terminator(LLVM.parent(init_inst)))
                 else
                     position!(builder, terminator(entry(f)))
                 end
