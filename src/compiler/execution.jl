@@ -268,15 +268,11 @@ function replace_vector_math_calls!(mod::LLVM.Module)
     ctx = LLVM.context(mod)
     changed = false
     for f in funcs, bb in blocks(f), inst in instructions(bb)
-        if !(inst isa LLVM.CallInst)
-            continue
-        end
+        (inst isa LLVM.CallInst) || continue
         original_func = called_value(inst)
         original_name = LLVM.name(original_func)
         m = match(targets_re, original_name)
-        if m === nothing
-            continue
-        end
+        (m === nothing) && continue
         base_name = m[1]
         if base_name == "pow" || base_name == "powf"
             suffix = (base_name == "powf") ? "f" : ""
@@ -321,14 +317,10 @@ function replace_vector_selections_with_intrinsics!(mod::LLVM.Module)
     funcs = functions(mod)
     changed = false
     for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
-        if !(inst isa LLVM.CallInst)
-            continue
-        end
+        (inst isa LLVM.CallInst) || continue
         original_func = called_value(inst)
         original_name = LLVM.name(original_func)
-        if !haskey(intrinsic_table, original_name)
-            continue
-        end
+        haskey(intrinsic_table, original_name) || continue
         a, b = operands(inst)
         is_vp = inst -> inst isa LLVM.CallInst && startswith(LLVM.name(called_value(inst)), "llvm.vp.")
         vp_inst = is_vp(a) ? a : is_vp(b) ? b : continue
@@ -354,126 +346,120 @@ end
 
 function to_constant_array(cdv::LLVM.ConstantDataVector)
     n = size(llvmtype(cdv))
-    a = Array{LLVM.Value}(undef, n)
-    for i in 1:n
-        @inbounds a[i] = LLVM.Value(LLVM.API.LLVMGetElementAsConstant(cdv, i-1))
-    end
-    return a
+    return [LLVM.Value(LLVM.API.LLVMGetElementAsConstant(cdv, i)) for i in 0:(n - 1)]
 end
 
 function to_int_array(cdv::LLVM.ConstantDataVector)
-    return convert.(Int, to_constant_array(cdv))
+    a = to_constant_array(cdv)
+    (a isa Vector{LLVM.ConstantInt}) || return Int[]
+    return convert.(Int, a)
+end
+
+check_operand(x, ::Type{T}) where {T} = x isa T
+check_operand(x, val) = x == val
+
+macro operands(inst, constraints, fallback)
+    inst = esc(inst)
+    fallback = esc(fallback)
+    cs = esc.(Meta.isexpr(constraints, :tuple) ? constraints.args : [constraints])
+    n = length(cs)
+    quote
+        xs = (LLVM.operands($inst)...,)
+        if length(xs) == $n && $(Expr(:&&, (:(check_operand(xs[i], $(cs[i]))) for i in 1:n)...))
+            xs
+        else
+            $fallback
+        end
+    end
+end
+
+macro ordered_operands(inst, constraints, fallback)
+    inst = esc(inst)
+    fallback = esc(fallback)
+    cs = esc.(Meta.isexpr(constraints, :tuple) ? constraints.args : [constraints])
+    n = length(cs)
+    (n >= 2) || throw(ArgumentError("@ordered_operands requires at least two constraints"))
+    quote
+        xs = (LLVM.operands($inst)...,)
+        if length(xs) == $n && $(Expr(:&&, (:(check_operand(xs[i], $(cs[i]))) for i in 3:n)...))
+            if check_operand(xs[1], $(cs[1])) && check_operand(xs[2], $(cs[2]))
+                xs
+            elseif check_operand(xs[1], $(cs[2])) && check_operand(xs[2], $(cs[1]))
+                (xs[2], xs[1], xs[3:end]...)
+            else
+                $fallback
+            end
+        else
+            $fallback
+        end
+    end
 end
 
 const SplatInst = Union{LLVM.ShuffleVectorInst, LLVM.ConstantDataVector}
 function unsplat(sv::LLVM.ShuffleVectorInst)
-    v1::LLVM.InsertElementInst, v2::LLVM.PoisonValue = operands(sv)
-    val::LLVM.PoisonValue, elt, idx::LLVM.ConstantInt = operands(v1)
-    if convert(Int, idx) != 0
-        throw(ArgumentError("unsplat: expected index 0"))
-    end
+    v1, v2 = @operands sv (LLVM.InsertElementInst, LLVM.PoisonValue) return nothing
+    val, elt, idx = @operands v1 (LLVM.ConstantDataVector, Any, LLVM.ConstantInt) return nothing
+    (convert(Int, idx) == 0) || return nothing
     return elt
 end
 function unsplat(cdv::LLVM.ConstantDataVector)
-    constants = to_constant_array(cdv)
-    integers = convert.(Int, constants)
-    if any(integers .!= integers[1])
-        throw(ArgumentError("unsplat: expected all elements to be equal"))
-    end
-    return constants[1]
-end
-
-macro swap_if_reversed(expr)
-    if !Meta.isexpr(expr, :tuple) || length(expr.args) != 2 || !Meta.isexpr(expr.args[1], :(::)) || !Meta.isexpr(expr.args[2], :(::))
-        throw(ArgumentError("swap_if_reversed expects a tuple of two typed expressions"))
-    end
-    v1, t1 = esc.(expr.args[1].args)
-    v2, t2 = esc.(expr.args[2].args)
-    return quote
-        if $v1 isa $t2 && $v2 isa $t1
-            $v1, $v2 = $v2, $v1
-        end
-        $v1::$t1, $v2::$t2
-    end
+    a = to_constant_array(cdv)
+    (1 in a && a[1] isa LLVM.ConstantInt && all(a .== a[1])) || return nothing
+    return a[1]
 end
 
 function replace_gather_scatter_with_strided_access!(mod::LLVM.Module)
     funcs = functions(mod)
     changed = false
     for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
-        try
-            inst::LLVM.CallInst
-            m = match(r"llvm\.vp\.(gather|scatter)\.(v[^.]+)\.v\d+([^.]+)", LLVM.name(called_value(inst)))
-            if m === nothing
-                continue
-            end
-            original_op_str, vec_ty_str, ptr_ty_str = m.captures
-            op_str = (original_op_str == "gather" ? "load" : "store")
-            if op_str == "load"
-                ptrs, mask, avl = operands(inst)
-            else  # store
-                value, ptrs, mask, avl = operands(inst)
-            end
-            ptrs::LLVM.GetElementPtrInst
-            base_ptr, vector_indices = operands(ptrs)
-            vector_indices::LLVM.CallInst
-            if startswith(LLVM.name(called_value(vector_indices)), "llvm.vp.mul.")
-                vpmul = vector_indices
-                index1 = nothing
-            elseif startswith(LLVM.name(called_value(vector_indices)), "llvm.vp.add.")
-                vpadd_a, vpadd_b, vpadd_mask, vpadd_avl = operands(vector_indices)
-                @swap_if_reversed vpadd_a::LLVM.CallInst, vpadd_b::SplatInst
-                if !startswith(LLVM.name(called_value(vpadd_a)), "llvm.vp.mul.") || vpadd_mask != mask || vpadd_avl != avl
-                    continue
-                end
-                vpmul = vpadd_a
-                index1 = unsplat(vpadd_b)
-            else
-                continue
-            end
-            vpmul_a, vpmul_b, vpmul_mask, vpmul_avl = operands(vpmul)
-            @swap_if_reversed vpmul_a::LLVM.AddInst, vpmul_b::SplatInst
-            if vpmul_mask != mask || vpmul_avl != avl
-                continue
-            end
-            add_a, add_b = operands(vpmul_a)
-            @swap_if_reversed add_a::SplatInst, add_b::LLVM.ConstantDataVector
-            if to_int_array(add_b) != [0:255;]
-                continue
-            end
-            index2 = unsplat(add_a)
-            stride = unsplat(vpmul_b)
-
-            strided_name = "llvm.experimental.vp.strided.$(op_str).$(vec_ty_str).$(ptr_ty_str).$(llvmtype(stride))"
-            strided_func = if haskey(funcs, strided_name)
-                funcs[strided_name]
-            else
-                param_types = if op_str == "load"
-                    llvmtype.([base_ptr, stride, mask, avl])
-                else
-                    llvmtype.([value, base_ptr, stride, mask, avl])
-                end
-                LLVM.Function(mod, strided_name, LLVM.FunctionType(llvmtype(inst), param_types))
-            end
-            LLVM.Builder(LLVM.context(mod)) do builder
-                position!(builder, inst)
-                col_index = mul!(builder, index2, stride)
-                base_index = (index1 === nothing) ? col_index : add!(builder, index1, col_index)
-                base = inbounds_gep!(builder, base_ptr, [base_index])
-                stride_bytes = mul!(builder, stride, LLVM.ConstantInt(llvmtype(stride), sizeof(datalayout(mod), llvmeltype(base_ptr))))
-                args = (op_str == "load") ? [base, stride_bytes, mask, avl] : [value, base, stride_bytes, mask, avl]
-                new_inst = call!(builder, strided_func, args)
-                replace_uses!(inst, new_inst)
-                unsafe_delete!(bb, inst)
-            end
-            changed = true
-        catch e
-            if e isa TypeError || e isa BoundsError || e isa ArgumentError
-                continue
-            else
-                rethrow(e)
-            end
+        (inst isa LLVM.CallInst) || continue
+        m = match(r"llvm\.vp\.(gather|scatter)\.(v[^.]+)\.v\d+([^.]+)", LLVM.name(called_value(inst)))
+        (m === nothing) && continue
+        original_op_str, vec_ty_str, ptr_ty_str = m.captures
+        op_str = (original_op_str == "gather" ? "load" : "store")
+        if op_str == "load"
+            ptrs, mask, avl = @operands inst (LLVM.GetElementPtrInst, Any, Any) continue
+        else  # store
+            value, ptrs, mask, avl = @operands inst (Any, LLVM.GetElementPtrInst, Any, Any) continue
         end
+        base_ptr, vector_indices = @operands ptrs (Any, LLVM.CallInst) continue
+        if startswith(LLVM.name(called_value(vector_indices)), "llvm.vp.mul.")
+            vpmul = vector_indices
+            index1 = nothing
+        elseif startswith(LLVM.name(called_value(vector_indices)), "llvm.vp.add.")
+            vpadd_a, vpadd_b, _, _ = @ordered_operands vector_indices (LLVM.CallInst, SplatInst, mask, avl) continue
+            startswith(LLVM.name(called_value(vpadd_a)), "llvm.vp.mul.") || continue
+            vpmul = vpadd_a
+            index1 = @something unsplat(vpadd_b) continue
+        else
+            continue
+        end
+        vpmul_a, vpmul_b, _, _ = @ordered_operands vpmul (LLVM.AddInst, SplatInst, mask, avl) continue
+        add_a, add_b = @ordered_operands vpmul_a (SplatInst, LLVM.ConstantDataVector) continue
+        (to_int_array(add_b) == [0:255;]) || continue
+        index2 = @something unsplat(add_a) continue
+        stride = @something unsplat(vpmul_b) continue
+
+        strided_name = "llvm.experimental.vp.strided.$(op_str).$(vec_ty_str).$(ptr_ty_str).$(llvmtype(stride))"
+        strided_func = if haskey(funcs, strided_name)
+            funcs[strided_name]
+        else
+            params = (op_str == "load") ? [base_ptr, stride, mask, avl] : [value, base_ptr, stride, mask, avl]
+            param_types = llvmtype.(params)
+            LLVM.Function(mod, strided_name, LLVM.FunctionType(llvmtype(inst), param_types))
+        end
+        LLVM.Builder(LLVM.context(mod)) do builder
+            position!(builder, inst)
+            col_index = mul!(builder, index2, stride)
+            base_index = (index1 === nothing) ? col_index : add!(builder, index1, col_index)
+            base = inbounds_gep!(builder, base_ptr, [base_index])
+            stride_bytes = mul!(builder, stride, LLVM.ConstantInt(llvmtype(stride), sizeof(datalayout(mod), llvmeltype(base_ptr))))
+            args = (op_str == "load") ? [base, stride_bytes, mask, avl] : [value, base, stride_bytes, mask, avl]
+            new_inst = call!(builder, strided_func, args)
+            replace_uses!(inst, new_inst)
+            unsafe_delete!(bb, inst)
+        end
+        changed = true
     end
     return changed
 end
@@ -501,99 +487,90 @@ function optimize_reduction_loops!(mod::LLVM.Module)
     funcs = functions(mod)
     changed = false
     for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
-        try
-            inst::LLVM.CallInst
-            reduce_func = called_value(inst)
-            m = match(r"llvm\.vector\.reduce\.(add|mul|fadd|fmul)\..+", LLVM.name(reduce_func))
-            if m === nothing
-                continue
-            end
-            op_str, = m.captures
-            is_float = startswith(op_str, "f")
-            op_kind = endswith(op_str, "add") ? :add : :mul
-            is_init_constant = constant -> if is_float
-                constant isa LLVM.ConstantFP || return false
-                return convert(Float64, constant) == (op_kind == :add ? 0.0 : 1.0)
+        (inst isa LLVM.CallInst) || continue
+        reduce_func = called_value(inst)
+        m = match(r"llvm\.vector\.reduce\.(add|mul|fadd|fmul)\..+", LLVM.name(reduce_func))
+        (m === nothing) && continue
+        op_str, = m.captures
+        is_float = startswith(op_str, "f")
+        op_kind = endswith(op_str, "add") ? :add : :mul
+        is_init_constant = constant -> if is_float
+            constant isa LLVM.ConstantFP || return false
+            return convert(Float64, constant) == (op_kind == :add ? 0.0 : 1.0)
+        else
+            constant isa LLVM.ConstantInt || return false
+            return convert(Int, constant) == (op_kind == :add ? 0 : 1)
+        end
+        if is_float
+            reduce_start, reduce_a = @operands inst (Any, Any) continue
+            is_init_constant(reduce_start) || continue
+        else
+            reduce_a, = @operands inst (Any) continue
+        end
+        vec_ty = llvmtype(reduce_a)
+        users = recursive_users(inst)
+        phi_users = filter(x -> x isa LLVM.PHIInst, users)
+        nonphi_users = setdiff(users, phi_users)
+        ies = filter(nonphi_users) do user
+            user isa LLVM.InsertElementInst || return false
+            llvmtype(user) == vec_ty || return false
+            val, elt, idx = @operands user (Any, LLVM.PHIInst, LLVM.ConstantInt) return false
+            op_kind == :add && val isa LLVM.ConstantAggregateZero && return true
+            a = if val isa LLVM.ConstantDataVector
+                to_constant_array(val)
+            elseif val isa LLVM.ConstantVector
+                collect(operands(val))
             else
-                constant isa LLVM.ConstantInt || return false
-                return convert(Int, constant) == (op_kind == :add ? 0 : 1)
+                return false
             end
-            if is_float
-                reduce_start, reduce_a = operands(inst)
-                is_init_constant(reduce_start) || continue
+            deleteat!(a, convert(Int, idx) + 1)
+            all(x -> x == a[1], a) || return false
+            return is_init_constant(a[1])
+        end
+        (length(ies) == 1) || continue
+        ie, = ies
+        init_insts = Set(Iterators.flatten(operands(x) for x in phi_users))
+        setdiff!(init_insts, users)
+        delete!(init_insts, inst)
+        (length(init_insts) == 1) || continue
+        init_inst, = init_insts
+        end_insts = setdiff(nonphi_users, (ie,))
+        if any(x -> !isdisjoint(operands(x), end_insts), users)
+            continue
+        end
+        LLVM.Builder(LLVM.context(mod)) do builder
+            if init_inst isa LLVM.Instruction
+                position!(builder, terminator(LLVM.parent(init_inst)))
             else
-                reduce_a, = operands(inst)
+                position!(builder, terminator(entry(f)))
             end
-            vec_ty = llvmtype(reduce_a)
-            users = recursive_users(inst)
-            phi_users = filter(x -> x isa LLVM.PHIInst, users)
-            nonphi_users = setdiff(users, phi_users)
-            ie, = filter(nonphi_users) do user
-                user isa LLVM.InsertElementInst || return false
-                llvmtype(user) == vec_ty || return false
-                val, elt, idx = operands(user)
-                elt isa LLVM.PHIInst || return false
-                idx isa LLVM.ConstantInt || return false
-                op_kind == :add && val isa LLVM.ConstantAggregateZero && return true
-                a = if val isa LLVM.ConstantDataVector
-                    to_constant_array(val)
-                elseif val isa LLVM.ConstantVector
-                    collect(operands(val))
-                else
-                    return false
-                end
-                deleteat!(a, convert(Int, idx) + 1)
-                all(x -> x == a[1], a) || return false
-                return is_init_constant(a[1])
+            val, elt, idx = operands(ie)
+            new_ie = insert_element!(builder, val, init_inst, idx)
+            scalar_to_vector = Dict(inst => reduce_a, init_inst => new_ie)
+            for phi in phi_users
+                position!(builder, phi)
+                new_phi = phi!(builder, vec_ty, "$(LLVM.name(phi)).vec")
+                scalar_to_vector[phi] = new_phi
             end
-            init_insts = Set(Iterators.flatten(operands(x) for x in phi_users))
-            setdiff!(init_insts, users)
-            delete!(init_insts, inst)
-            init_inst, = init_insts
-            end_insts = setdiff(nonphi_users, (ie,))
-            if any(x -> !isdisjoint(operands(x), end_insts), users)
-                continue
+            for phi in phi_users
+                new_phi = scalar_to_vector[phi]
+                append!(LLVM.incoming(new_phi), [(scalar_to_vector[u], b) for (u, b) in LLVM.incoming(phi)])
             end
-            LLVM.Builder(LLVM.context(mod)) do builder
-                if init_inst isa LLVM.Instruction
-                    position!(builder, terminator(LLVM.parent(init_inst)))
-                else
-                    position!(builder, terminator(entry(f)))
-                end
-                val, elt, idx = operands(ie)
-                new_ie = insert_element!(builder, val, init_inst, idx)
-                scalar_to_vector = Dict(inst => reduce_a, init_inst => new_ie)
-                for phi in phi_users
-                    position!(builder, phi)
-                    new_phi = phi!(builder, vec_ty, "$(LLVM.name(phi)).vec")
-                    scalar_to_vector[phi] = new_phi
-                end
-                for phi in phi_users
-                    new_phi = scalar_to_vector[phi]
-                    append!(LLVM.incoming(new_phi), [(scalar_to_vector[u], b) for (u, b) in LLVM.incoming(phi)])
-                end
-                replace_uses!(ie, scalar_to_vector[elt])
-                for end_inst in end_insts
-                    for old_operand in operands(end_inst)
-                        if haskey(scalar_to_vector, old_operand)
-                            position!(builder, old_operand)
-                            new_reduce_call = call!(builder, reduce_func, [
-                                (is_float ? [reduce_start] : [])...,
-                                scalar_to_vector[old_operand]])
-                            callconv!(new_reduce_call, callconv(inst))
-                            replace_uses!(old_operand, new_reduce_call)
-                        end
+            replace_uses!(ie, scalar_to_vector[elt])
+            for end_inst in end_insts
+                for old_operand in operands(end_inst)
+                    if haskey(scalar_to_vector, old_operand)
+                        position!(builder, old_operand)
+                        new_reduce_call = call!(builder, reduce_func, [
+                            (is_float ? [reduce_start] : [])...,
+                            scalar_to_vector[old_operand]])
+                        callconv!(new_reduce_call, callconv(inst))
+                        replace_uses!(old_operand, new_reduce_call)
                     end
                 end
             end
-            changed = true
-        catch e
-            if e isa TypeError || e isa BoundsError || e isa ArgumentError
-                continue
-            else
-                rethrow(e)
-            end
         end
+        changed = true
     end
     return changed
 end
