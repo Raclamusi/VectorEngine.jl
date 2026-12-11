@@ -183,25 +183,25 @@ end
 
 using LLVM, LLVM.Interop # for the correct definition of isghosttype
 
-struct llvm_Optional{T}
+struct _llvm_Optional{T}
     value::T
     hasVal::Bool
 end
 
-function llvm_VPIntrinsic_isVPIntrinsic(ID)
+function _llvm_VPIntrinsic_isVPIntrinsic(ID)
     ccall((:_ZN4llvm11VPIntrinsic13isVPIntrinsicEj, LLVM.libllvm), Bool, (Cuint,), ID)
 end
 
-function llvm_VPIntrinsic_getFunctionalOpcodeForVP(ID)
-    ccall((:_ZN4llvm11VPIntrinsic24getFunctionalOpcodeForVPEj, LLVM.libllvm), llvm_Optional{Cuint}, (Cuint,), ID)
+function _llvm_VPIntrinsic_getFunctionalOpcodeForVP(ID)
+    ccall((:_ZN4llvm11VPIntrinsic24getFunctionalOpcodeForVPEj, LLVM.libllvm), _llvm_Optional{Cuint}, (Cuint,), ID)
 end
 
-function llvm_Instruction_setFast(this, B)
+function _llvm_Instruction_setFast(this, B)
     ccall((:_ZN4llvm11Instruction7setFastEb, LLVM.libllvm), Cvoid, (LLVM.API.LLVMValueRef, Bool), this, B)
 end
 
 # from llvm/include/llvm/IR/Instruction.def
-const map_to_llvmopcode = map(op -> (@eval LLVM.API.$(Symbol(:LLVM, op))), [
+const _map_to_llvmopcode = map(op -> (@eval LLVM.API.$(Symbol(:LLVM, op))), [
     # TERM_INST
     :Ret, :Br, :Switch, :IndirectBr, :Invoke, :Resume, :Unreachable, :CleanupRet, :CatchRet, :CatchSwitch, :CallBr,
     # UNARY_INST
@@ -218,13 +218,13 @@ const map_to_llvmopcode = map(op -> (@eval LLVM.API.$(Symbol(:LLVM, op))), [
     :ICmp, :FCmp, :PHI, :Call, :Select, :UserOp1, :UserOp2, :VAArg, :ExtractElement, :InsertElement, :ShuffleVector, :ExtractValue, :InsertValue, :LandingPad, :Freeze,
 ])
 
-function is_fp_math_operator(inst::LLVM.Instruction)
+function _is_fp_math_operator(inst::LLVM.Instruction)
     op = opcode(inst)
     if LLVM.API.LLVMIsAIntrinsicInst(inst) != C_NULL
         id = LLVM.API.LLVMGetIntrinsicID(called_value(inst)::LLVM.Function)
-        if llvm_VPIntrinsic_isVPIntrinsic(id)
-            op_opt = llvm_VPIntrinsic_getFunctionalOpcodeForVP(id)
-            op = (op_opt.hasVal ? map_to_llvmopcode[op_opt.value] : LLVM.API.LLVMCall)
+        if _llvm_VPIntrinsic_isVPIntrinsic(id)
+            op_opt = _llvm_VPIntrinsic_getFunctionalOpcodeForVP(id)
+            op = (op_opt.hasVal ? _map_to_llvmopcode[op_opt.value] : LLVM.API.LLVMCall)
         end
     end
 
@@ -244,18 +244,18 @@ function is_fp_math_operator(inst::LLVM.Instruction)
     end
 end
 
-function force_fast_math!(mod::LLVM.Module)
+function _force_fast_math!(mod::LLVM.Module)
     changed = false
     for f in functions(mod), bb in blocks(f), inst in instructions(bb)
-        if is_fp_math_operator(inst)
-            llvm_Instruction_setFast(inst, true)
+        if _is_fp_math_operator(inst)
+            _llvm_Instruction_setFast(inst, true)
             changed = true
         end
     end
     return changed
 end
 
-function replace_vector_math_calls!(mod::LLVM.Module)
+function _replace_vector_math_calls!(mod::LLVM.Module)
     targets = (
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
         "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
@@ -305,7 +305,7 @@ function replace_vector_math_calls!(mod::LLVM.Module)
     return changed
 end
 
-function replace_vector_selections_with_intrinsics!(mod::LLVM.Module)
+function _replace_vector_selections_with_intrinsics!(mod::LLVM.Module)
     intrinsic_table = Dict(
         "xfminf_v512_N_vv" => "llvm.vp.minnum.v512f32",
         "xfminf_v256_N_vv" => "llvm.vp.minnum.v256f32",
@@ -344,28 +344,28 @@ function replace_vector_selections_with_intrinsics!(mod::LLVM.Module)
     return changed
 end
 
-function to_constant_array(cdv::LLVM.ConstantDataVector)
+function _to_constant_array(cdv::LLVM.ConstantDataVector)
     n = size(llvmtype(cdv))
     return [LLVM.Value(LLVM.API.LLVMGetElementAsConstant(cdv, i)) for i in 0:(n - 1)]
 end
 
-function to_int_array(cdv::LLVM.ConstantDataVector)
-    a = to_constant_array(cdv)
+function _to_int_array(cdv::LLVM.ConstantDataVector)
+    a = _to_constant_array(cdv)
     (a isa Vector{LLVM.ConstantInt}) || return Int[]
     return convert.(Int, a)
 end
 
-check_operand(x, ::Type{T}) where {T} = x isa T
-check_operand(x, val) = x == val
+_check_operand(x, ::Type{T}) where {T} = x isa T
+_check_operand(x, val) = x == val
 
-macro operands(inst, constraints, fallback)
+macro _operands(inst, constraints, fallback)
     inst = esc(inst)
     fallback = esc(fallback)
     cs = esc.(Meta.isexpr(constraints, :tuple) ? constraints.args : [constraints])
     n = length(cs)
     quote
         xs = (LLVM.operands($inst)...,)
-        if length(xs) == $n && $(Expr(:&&, (:(check_operand(xs[i], $(cs[i]))) for i in 1:n)...))
+        if length(xs) == $n && $(Expr(:&&, (:(_check_operand(xs[i], $(cs[i]))) for i in 1:n)...))
             xs
         else
             $fallback
@@ -373,7 +373,7 @@ macro operands(inst, constraints, fallback)
     end
 end
 
-macro ordered_operands(inst, constraints, fallback)
+macro _ordered_operands(inst, constraints, fallback)
     inst = esc(inst)
     fallback = esc(fallback)
     cs = esc.(Meta.isexpr(constraints, :tuple) ? constraints.args : [constraints])
@@ -381,10 +381,10 @@ macro ordered_operands(inst, constraints, fallback)
     (n >= 2) || throw(ArgumentError("@ordered_operands requires at least two constraints"))
     quote
         xs = (LLVM.operands($inst)...,)
-        if length(xs) == $n && $(Expr(:&&, (:(check_operand(xs[i], $(cs[i]))) for i in 3:n)...))
-            if check_operand(xs[1], $(cs[1])) && check_operand(xs[2], $(cs[2]))
+        if length(xs) == $n && $(Expr(:&&, (:(_check_operand(xs[i], $(cs[i]))) for i in 3:n)...))
+            if _check_operand(xs[1], $(cs[1])) && _check_operand(xs[2], $(cs[2]))
                 xs
-            elseif check_operand(xs[1], $(cs[2])) && check_operand(xs[2], $(cs[1]))
+            elseif _check_operand(xs[1], $(cs[2])) && _check_operand(xs[2], $(cs[1]))
                 (xs[2], xs[1], xs[3:end]...)
             else
                 $fallback
@@ -395,20 +395,20 @@ macro ordered_operands(inst, constraints, fallback)
     end
 end
 
-const SplatInst = Union{LLVM.ShuffleVectorInst, LLVM.ConstantDataVector}
-function unsplat(sv::LLVM.ShuffleVectorInst)
-    v1, v2 = @operands sv (LLVM.InsertElementInst, LLVM.PoisonValue) return nothing
-    val, elt, idx = @operands v1 (LLVM.ConstantDataVector, Any, LLVM.ConstantInt) return nothing
+const _SplatInst = Union{LLVM.ShuffleVectorInst, LLVM.ConstantDataVector}
+function _unsplat(sv::LLVM.ShuffleVectorInst)
+    v1, v2 = @_operands sv (LLVM.InsertElementInst, LLVM.PoisonValue) return nothing
+    val, elt, idx = @_operands v1 (LLVM.ConstantDataVector, Any, LLVM.ConstantInt) return nothing
     (convert(Int, idx) == 0) || return nothing
     return elt
 end
-function unsplat(cdv::LLVM.ConstantDataVector)
-    a = to_constant_array(cdv)
+function _unsplat(cdv::LLVM.ConstantDataVector)
+    a = _to_constant_array(cdv)
     (1 in a && a[1] isa LLVM.ConstantInt && all(a .== a[1])) || return nothing
     return a[1]
 end
 
-function replace_gather_scatter_with_strided_access!(mod::LLVM.Module)
+function _replace_gather_scatter_with_strided_access!(mod::LLVM.Module)
     funcs = functions(mod)
     changed = false
     for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
@@ -418,27 +418,27 @@ function replace_gather_scatter_with_strided_access!(mod::LLVM.Module)
         original_op_str, vec_ty_str, ptr_ty_str = m.captures
         op_str = (original_op_str == "gather" ? "load" : "store")
         if op_str == "load"
-            ptrs, mask, avl = @operands inst (LLVM.GetElementPtrInst, Any, Any) continue
+            ptrs, mask, avl = @_operands inst (LLVM.GetElementPtrInst, Any, Any) continue
         else  # store
-            value, ptrs, mask, avl = @operands inst (Any, LLVM.GetElementPtrInst, Any, Any) continue
+            value, ptrs, mask, avl = @_operands inst (Any, LLVM.GetElementPtrInst, Any, Any) continue
         end
-        base_ptr, vector_indices = @operands ptrs (Any, LLVM.CallInst) continue
+        base_ptr, vector_indices = @_operands ptrs (Any, LLVM.CallInst) continue
         if startswith(LLVM.name(called_value(vector_indices)), "llvm.vp.mul.")
             vpmul = vector_indices
             index1 = nothing
         elseif startswith(LLVM.name(called_value(vector_indices)), "llvm.vp.add.")
-            vpadd_a, vpadd_b, _, _ = @ordered_operands vector_indices (LLVM.CallInst, SplatInst, mask, avl) continue
+            vpadd_a, vpadd_b, _, _ = @_ordered_operands vector_indices (LLVM.CallInst, _SplatInst, mask, avl) continue
             startswith(LLVM.name(called_value(vpadd_a)), "llvm.vp.mul.") || continue
             vpmul = vpadd_a
-            index1 = @something unsplat(vpadd_b) continue
+            index1 = @something _unsplat(vpadd_b) continue
         else
             continue
         end
-        vpmul_a, vpmul_b, _, _ = @ordered_operands vpmul (LLVM.AddInst, SplatInst, mask, avl) continue
-        add_a, add_b = @ordered_operands vpmul_a (SplatInst, LLVM.ConstantDataVector) continue
-        (to_int_array(add_b) == [0:255;]) || continue
-        index2 = @something unsplat(add_a) continue
-        stride = @something unsplat(vpmul_b) continue
+        vpmul_a, vpmul_b, _, _ = @_ordered_operands vpmul (LLVM.AddInst, _SplatInst, mask, avl) continue
+        add_a, add_b = @_ordered_operands vpmul_a (_SplatInst, LLVM.ConstantDataVector) continue
+        (_to_int_array(add_b) == [0:255;]) || continue
+        index2 = @something _unsplat(add_a) continue
+        stride = @something _unsplat(vpmul_b) continue
 
         strided_name = "llvm.experimental.vp.strided.$(op_str).$(vec_ty_str).$(ptr_ty_str).$(llvmtype(stride))"
         strided_func = if haskey(funcs, strided_name)
@@ -464,7 +464,7 @@ function replace_gather_scatter_with_strided_access!(mod::LLVM.Module)
     return changed
 end
 
-function dfs_phi!(inst::LLVM.Instruction, visited::Set{LLVM.Instruction})
+function _dfs_phi!(inst::LLVM.Instruction, visited::Set{LLVM.Instruction})
     for u in uses(inst)
         inst2 = user(u)
         if inst2 in visited
@@ -472,18 +472,18 @@ function dfs_phi!(inst::LLVM.Instruction, visited::Set{LLVM.Instruction})
         end
         push!(visited, inst2)
         if inst2 isa LLVM.PHIInst
-            dfs_phi!(inst2, visited)
+            _dfs_phi!(inst2, visited)
         end
     end
 end
 
-function recursive_users(inst::LLVM.Instruction)
+function _recursive_users(inst::LLVM.Instruction)
     visited = Set{LLVM.Instruction}()
-    dfs_phi!(inst, visited)
+    _dfs_phi!(inst, visited)
     return visited
 end
 
-function optimize_reduction_loops!(mod::LLVM.Module)
+function _optimize_reduction_loops!(mod::LLVM.Module)
     funcs = functions(mod)
     changed = false
     for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
@@ -502,22 +502,22 @@ function optimize_reduction_loops!(mod::LLVM.Module)
             return convert(Int, constant) == (op_kind == :add ? 0 : 1)
         end
         if is_float
-            reduce_start, reduce_a = @operands inst (Any, Any) continue
+            reduce_start, reduce_a = @_operands inst (Any, Any) continue
             is_init_constant(reduce_start) || continue
         else
-            reduce_a, = @operands inst (Any) continue
+            reduce_a, = @_operands inst (Any) continue
         end
         vec_ty = llvmtype(reduce_a)
-        users = recursive_users(inst)
+        users = _recursive_users(inst)
         phi_users = filter(x -> x isa LLVM.PHIInst, users)
         nonphi_users = setdiff(users, phi_users)
         ies = filter(nonphi_users) do user
             user isa LLVM.InsertElementInst || return false
             llvmtype(user) == vec_ty || return false
-            val, elt, idx = @operands user (Any, LLVM.PHIInst, LLVM.ConstantInt) return false
+            val, elt, idx = @_operands user (Any, LLVM.PHIInst, LLVM.ConstantInt) return false
             op_kind == :add && val isa LLVM.ConstantAggregateZero && return true
             a = if val isa LLVM.ConstantDataVector
-                to_constant_array(val)
+                _to_constant_array(val)
             elseif val isa LLVM.ConstantVector
                 collect(operands(val))
             else
@@ -585,11 +585,11 @@ function fast_loop_vectorize!(pm::LLVM.PassManager)
         need_canonical_loop=true,
         hoist_common_insts=true)
     dce!(pm)
-    add!(pm, LLVM.ModulePass("ReplaceVectorMathCalls", replace_vector_math_calls!))
-    add!(pm, LLVM.ModulePass("ReplaceVectorSelectionsWithIntrinsics", replace_vector_selections_with_intrinsics!))
-    add!(pm, LLVM.ModulePass("ReplaceGatherScatterWithStridedAccess", replace_gather_scatter_with_strided_access!))
-    add!(pm, LLVM.ModulePass("OptimizeReductionLoops", optimize_reduction_loops!))
-    add!(pm, LLVM.ModulePass("ForceFastMath", force_fast_math!))
+    add!(pm, LLVM.ModulePass("ReplaceVectorMathCalls", _replace_vector_math_calls!))
+    add!(pm, LLVM.ModulePass("ReplaceVectorSelectionsWithIntrinsics", _replace_vector_selections_with_intrinsics!))
+    add!(pm, LLVM.ModulePass("ReplaceGatherScatterWithStridedAccess", _replace_gather_scatter_with_strided_access!))
+    add!(pm, LLVM.ModulePass("OptimizeReductionLoops", _optimize_reduction_loops!))
+    add!(pm, LLVM.ModulePass("ForceFastMath", _force_fast_math!))
 end
 
 """
