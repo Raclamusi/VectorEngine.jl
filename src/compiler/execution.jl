@@ -601,6 +601,31 @@ function _replace_mem_intrinsics!(mod::LLVM.Module)
     return changed
 end
 
+function _replace_llvm_math_calls!(mod::LLVM.Module)
+    funcs = functions(mod)
+    changed = false
+    for f in funcs
+        m = match(r"llvm\.powi\.f(32|64)\.i(32|64)", LLVM.name(f))
+        (m === nothing) && continue
+        replacement_name = "__fast_powi"
+        if m[2] == "64"
+            replacement_name *= "8"
+        end
+        if m[1] == "32"
+            replacement_name *= "f"
+        end
+        replacement_func = if haskey(funcs, replacement_name)
+            funcs[replacement_name]
+        else
+            fty = eltype(llvmtype(f)::LLVM.PointerType)::LLVM.FunctionType
+            LLVM.Function(mod, replacement_name, fty)
+        end
+        replace_uses!(f, replacement_func)
+        changed = true
+    end
+    return changed
+end
+
 function fast_loop_vectorize!(pm::LLVM.PassManager)
     rv_loop_vectorize!(pm)
     loop_load_elimination!(pm)
@@ -617,6 +642,8 @@ function fast_loop_vectorize!(pm::LLVM.PassManager)
     add!(pm, LLVM.ModulePass("OptimizeReductionLoops", _optimize_reduction_loops!))
     add!(pm, LLVM.ModulePass("ReplaceMemIntrinsics", _replace_mem_intrinsics!))
     add!(pm, LLVM.ModulePass("ForceFastMath", _force_fast_math!))
+    instruction_combining!(pm)
+    add!(pm, LLVM.ModulePass("ReplaceLLVMMathCalls", _replace_llvm_math_calls!))
 end
 
 """
