@@ -265,13 +265,9 @@ function _replace_vector_math_calls!(mod::LLVM.Module)
     targets_re = Regex("^x((?:$(join(targets, "|")))f?)(?:_.*)?_v(256|512)_N_(.+)\$")
 
     funcs = functions(mod)
-    ctx = LLVM.context(mod)
     changed = false
-    for f in funcs, bb in blocks(f), inst in instructions(bb)
-        (inst isa LLVM.CallInst) || continue
-        original_func = called_value(inst)
-        original_name = LLVM.name(original_func)
-        m = match(targets_re, original_name)
+    for f in funcs
+        m = match(targets_re, LLVM.name(f))
         (m === nothing) && continue
         base_name = m[1]
         if base_name == "pow" || base_name == "powf"
@@ -288,17 +284,17 @@ function _replace_vector_math_calls!(mod::LLVM.Module)
         replacement_func = if haskey(funcs, replacement_name)
             funcs[replacement_name]
         else
-            fty = eltype(llvmtype(original_func)::LLVM.PointerType)::LLVM.FunctionType
+            fty = eltype(llvmtype(f)::LLVM.PointerType)::LLVM.FunctionType
             LLVM.Function(mod, replacement_name, fty)
         end
-        replace_uses!(original_func, replacement_func)
-        callconv!(inst, LLVM.API.LLVMFastCallConv)
+        replace_uses!(f, replacement_func)
         changed = true
     end
+    alwaysinline_attr = EnumAttribute("alwaysinline"; ctx=LLVM.context(mod))
     for abs_name in ("xfabs_v256_N_v", "xfabsf_v256_N_v", "xfabsf_v512_N_v")
         if haskey(funcs, abs_name)
             abs_func = funcs[abs_name]
-            push!(function_attributes(abs_func), EnumAttribute("alwaysinline"; ctx))
+            push!(function_attributes(abs_func), alwaysinline_attr)
             changed = true
         end
     end
