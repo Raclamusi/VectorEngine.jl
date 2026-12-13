@@ -60,6 +60,9 @@ function Base.setindex!(args::VEArgs, val::UInt64, idx::Integer)
     val
 end
 
+Base.setindex!(args::VEArgs, val::Bool, idx::Integer) =
+    Base.setindex!(args, convert(Int8, val), idx)
+
 # Pass string variables on stack. Expect Ptr{...} on the VE side.
 # - immutable, therefore only INTENT_IN
 function Base.setindex!(args::VEArgs, val::T, idx::Integer) where {T<:AbstractString}
