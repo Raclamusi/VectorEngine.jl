@@ -355,6 +355,9 @@ function _to_int_array(cdv::LLVM.ConstantDataVector)
     return convert.(Int, a)
 end
 
+_operands_or_arguments(inst::LLVM.CallInst) = LLVM.arguments(inst)
+_operands_or_arguments(inst) = LLVM.operands(inst)
+
 _check_operand(x, ::Type{T}) where {T} = x isa T
 _check_operand(x, val) = x == val
 
@@ -364,8 +367,8 @@ macro _operands(inst, constraints, fallback)
     cs = esc.(Meta.isexpr(constraints, :tuple) ? constraints.args : [constraints])
     n = length(cs)
     quote
-        xs = (LLVM.operands($inst)...,)
-        if length(xs) == $n && $(Expr(:&&, (:(_check_operand(xs[i], $(cs[i]))) for i in 1:n)...))
+        xs = (_operands_or_arguments($inst)...,)
+        if length(xs) == $n && $(Expr(:&&, (:(_check_operand(xs[$i], $(cs[i]))) for i in 1:n)...))
             xs
         else
             $fallback
@@ -380,8 +383,8 @@ macro _ordered_operands(inst, constraints, fallback)
     n = length(cs)
     (n >= 2) || throw(ArgumentError("@ordered_operands requires at least two constraints"))
     quote
-        xs = (LLVM.operands($inst)...,)
-        if length(xs) == $n && $(Expr(:&&, (:(_check_operand(xs[i], $(cs[i]))) for i in 3:n)...))
+        xs = (_operands_or_arguments($inst)...,)
+        if length(xs) == $n && $(Expr(:&&, (:(_check_operand(xs[$i], $(cs[i]))) for i in 3:n)...))
             if _check_operand(xs[1], $(cs[1])) && _check_operand(xs[2], $(cs[2]))
                 xs
             elseif _check_operand(xs[1], $(cs[2])) && _check_operand(xs[2], $(cs[1]))
@@ -398,13 +401,13 @@ end
 const _SplatInst = Union{LLVM.ShuffleVectorInst, LLVM.ConstantDataVector}
 function _unsplat(sv::LLVM.ShuffleVectorInst)
     v1, v2 = @_operands sv (LLVM.InsertElementInst, LLVM.PoisonValue) return nothing
-    val, elt, idx = @_operands v1 (LLVM.ConstantDataVector, Any, LLVM.ConstantInt) return nothing
+    val, elt, idx = @_operands v1 (Any, Any, LLVM.ConstantInt) return nothing
     (convert(Int, idx) == 0) || return nothing
     return elt
 end
 function _unsplat(cdv::LLVM.ConstantDataVector)
     a = _to_constant_array(cdv)
-    (1 in a && a[1] isa LLVM.ConstantInt && all(a .== a[1])) || return nothing
+    (!isempty(a) && a[1] isa LLVM.ConstantInt && all(x -> x == a[1], a)) || return nothing
     return a[1]
 end
 
