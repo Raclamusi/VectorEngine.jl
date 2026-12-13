@@ -574,6 +574,33 @@ function _optimize_reduction_loops!(mod::LLVM.Module)
     return changed
 end
 
+function _replace_mem_intrinsics!(mod::LLVM.Module)
+    funcs = functions(mod)
+    changed = false
+    for f in funcs, bb in blocks(f), inst in collect(instructions(bb))
+        (inst isa LLVM.CallInst) || continue
+        original_func = called_value(inst)
+        m = match(r"llvm\.memset\.p1i8\.i64", LLVM.name(original_func))
+        (m === nothing) && continue
+        dest, val, len, isvolatile = @_operands inst (Any, Any, Any, Any) continue
+        replacement_name = "__vec_memset"
+        replacement_func = if haskey(funcs, replacement_name)
+            funcs[replacement_name]
+        else
+            param_types = llvmtype.([dest, val, len])
+            LLVM.Function(mod, replacement_name, LLVM.FunctionType(llvmtype(inst), param_types))
+        end
+        LLVM.Builder(LLVM.context(mod)) do builder
+            position!(builder, inst)
+            new_inst = call!(builder, replacement_func, [dest, val, len])
+            replace_uses!(inst, new_inst)
+            unsafe_delete!(bb, inst)
+        end
+        changed = true
+    end
+    return changed
+end
+
 function fast_loop_vectorize!(pm::LLVM.PassManager)
     rv_loop_vectorize!(pm)
     loop_load_elimination!(pm)
@@ -588,6 +615,7 @@ function fast_loop_vectorize!(pm::LLVM.PassManager)
     add!(pm, LLVM.ModulePass("ReplaceVectorSelectionsWithIntrinsics", _replace_vector_selections_with_intrinsics!))
     add!(pm, LLVM.ModulePass("ReplaceGatherScatterWithStridedAccess", _replace_gather_scatter_with_strided_access!))
     add!(pm, LLVM.ModulePass("OptimizeReductionLoops", _optimize_reduction_loops!))
+    add!(pm, LLVM.ModulePass("ReplaceMemIntrinsics", _replace_mem_intrinsics!))
     add!(pm, LLVM.ModulePass("ForceFastMath", _force_fast_math!))
 end
 
