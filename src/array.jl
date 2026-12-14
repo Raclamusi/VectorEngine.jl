@@ -65,11 +65,12 @@ VEVecOrMat{T} = Union{VEVector{T},VEMatrix{T}}
 
 # type and dimensionality specified, accepting dims as series of Ints
 VEArray{T,N}(::UndefInitializer, dims::Integer...) where {T,N} = VEArray{T,N}(undef, dims)
+VEArray{T,N}(::UndefInitializer, dims::NTuple{N,Integer}) where {T,N} = VEArray{T,N}(undef, convert.(Int, dims))
 
 # type but not dimensionality specified
 VEArray{T}(::UndefInitializer, dims::Dims{N}) where {T,N} = VEArray{T,N}(undef, dims)
-VEArray{T}(::UndefInitializer, dims::Integer...) where {T} =
-    VEArray{T}(undef, convert(Tuple{Vararg{Int}}, dims))
+VEArray{T}(::UndefInitializer, dims::Integer...) where {T} = VEArray{T}(undef, dims)
+VEArray{T}(::UndefInitializer, dims::NTuple{N,Integer}) where {T,N} = VEArray{T,N}(undef, dims)
 
 # empty vector constructor
 VEArray{T,1}() where {T} = VEArray{T,1}(undef, 0)
@@ -89,8 +90,8 @@ for (ctor, tvars) in (:VEArray => (), :(VEArray{T}) => (:T,), :(VEArray{T,N}) =>
 end
 
 Base.similar(a::VEArray{T,N}) where {T,N} = VEArray{T,N}(undef, size(a))
-Base.similar(a::VEArray{T}, dims::Base.Dims{N}) where {T,N} = VEArray{T,N}(undef, dims)
-Base.similar(a::VEArray, ::Type{T}, dims::Base.Dims{N}) where {T,N} = VEArray{T,N}(undef, dims)
+Base.similar(a::VEArray{T}, dims::NTuple{N,Integer}) where {T,N} = VEArray{T,N}(undef, dims)
+Base.similar(a::VEArray, ::Type{T}, dims::NTuple{N,Integer}) where {T,N} = VEArray{T,N}(undef, dims)
 
 function Base.copy(a::VEArray{T,N}) where {T,N}
   b = similar(a)
