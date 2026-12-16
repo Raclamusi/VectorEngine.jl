@@ -20,7 +20,7 @@ module VEDA
         function VEContext(dev)
             r_handle = Ref{VEDAcontext}()
             mode = VEDA_CONTEXT_MODE_OMP
-            if haskey(ENV, "VE_CONTEXT_MODE") && ENV["VE_CONTEXT_MODE"] == "SCALAR"
+            if lowercase(get(ENV, "JULIA_VE_CONTEXT_MODE", "omp")) == "scalar"
                 mode = VEDA_CONTEXT_MODE_SCALAR
             end
             @check vedaCtxCreate(r_handle, mode, dev)
