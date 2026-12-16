@@ -47,7 +47,7 @@ function unsafe_free!(xs::VEArray)
 end
 
 #device(a::VEArray) = a.dev
-#context(a::VEArray) = a.ctx
+context(a::VEArray) = a.buf.ctx
 
 
 ## alias detection
@@ -265,35 +265,45 @@ Base.@propagate_inbounds Base.copyto!(dest::VEDenseArray{T}, src::VEDenseArray{T
 
 function Base.unsafe_copyto!(      # not needed # ctx::ZeContext, dev::ZeDevice,
                              dest::VEDenseArray{T}, doffs, src::Array{T}, soffs, n) where T
-  GC.@preserve src dest unsafe_copyto!(pointer(dest, doffs), pointer(src, soffs), n)
-  if Base.isbitsunion(T)
-    # copy selector bytes
-    error("Not implemented")
+  context!(context(dest)) do
+    GC.@preserve src dest unsafe_copyto!(pointer(dest, doffs), pointer(src, soffs), n)
+    if Base.isbitsunion(T)
+      # copy selector bytes
+      error("Not implemented")
+    end
   end
   return dest
 end
 
 function Base.unsafe_copyto!(      # not needed # ctx::ZeContext, dev::ZeDevice,
                              dest::Array{T}, doffs, src::VEDenseArray{T}, soffs, n) where T
-  GC.@preserve src dest unsafe_copyto!(pointer(dest, doffs), pointer(src, soffs), n)
-  if Base.isbitsunion(T)
-    # copy selector bytes
-    error("Not implemented")
+  context!(context(src)) do
+    synchronize()
+    GC.@preserve src dest unsafe_copyto!(pointer(dest, doffs), pointer(src, soffs), n)
+    if Base.isbitsunion(T)
+      # copy selector bytes
+      error("Not implemented")
+    end
   end
-
-  # copies to the host are synchronizing
-  #synchronize(global_queue(context(src), device(src)))
-  synchronize()
 
   return dest
 end
 
 function Base.unsafe_copyto!(         # not needed # ctx::ZeContext, dev::ZeDevice,
                              dest::VEDenseArray{T}, doffs, src::VEDenseArray{T}, soffs, n) where T
-  GC.@preserve src dest unsafe_copyto!(pointer(dest, doffs), pointer(src, soffs), n)
-  if Base.isbitsunion(T)
-    # copy selector bytes
-    error("Not implemented")
+  if context(src) == context(dest)
+    context!(context(src)) do
+      GC.@preserve src dest unsafe_copyto!(pointer(dest, doffs), pointer(src, soffs), n)
+      if Base.isbitsunion(T)
+        # copy selector bytes
+        error("Not implemented")
+      end
+    end
+  else
+    # stage through host memory
+    tmp = Vector{T}(undef, n)
+    unsafe_copyto!(tmp, 1, src, soffs, n)
+    unsafe_copyto!(dest, doffs, tmp, 1, n)
   end
   return dest
 end
@@ -311,7 +321,9 @@ fill(v, dims::Dims) = fill!(VEArray{typeof(v)}(undef, dims...), v)
 function Base.fill!(A::VEDenseArray{T}, val) where T
   #B = [convert(T, val)]
   #unsafe_fill!(pointer(A), pointer(B), length(A))
-  Mem.set!(pointer(A), convert(T, val), length(A))
+  context!(context(A)) do
+    GC.@preserve A Mem.set!(pointer(A), convert(T, val), length(A))
+  end
   A
 end
 
@@ -331,7 +343,7 @@ end
 end
 
 #device(a::SubArray) = device(parent(a))
-#context(a::SubArray) = context(parent(a))
+context(a::SubArray) = context(parent(a))
 
 # contiguous subarrays
 function Base.unsafe_convert(::Type{VEPtr{T}}, V::SubArray{T,N,P,<:Tuple{Vararg{Base.RangeIndex}}}) where {T,N,P}
@@ -349,7 +361,7 @@ end
 ## reshape
 
 #device(a::Base.ReshapedArray) = device(parent(a))
-#context(a::Base.ReshapedArray) = context(parent(a))
+context(a::Base.ReshapedArray) = context(parent(a))
 
 Base.unsafe_convert(::Type{VEPtr{T}}, a::Base.ReshapedArray{T}) where {T} =
   Base.unsafe_convert(VEPtr{T}, parent(a))
@@ -358,7 +370,7 @@ Base.unsafe_convert(::Type{VEPtr{T}}, a::Base.ReshapedArray{T}) where {T} =
 ## reinterpret
 
 #device(a::Base.ReinterpretArray) = device(parent(a))
-#context(a::Base.ReinterpretArray) = context(parent(a))
+context(a::Base.ReinterpretArray) = context(parent(a))
 
 Base.unsafe_convert(::Type{VEPtr{T}}, a::Base.ReinterpretArray{T,N,S} where N) where {T,S} =
   VPEtr{T}(Base.unsafe_convert(VEPtr{S}, parent(a)))

@@ -26,7 +26,7 @@ end
 
 function GPUCompiler.process_entry!(@nospecialize(job::CompilerJob), mod::LLVM.Module,
                                     entry::LLVM.Function)
-    ctx = context(mod)
+    ctx = LLVM.context(mod)
 
     if haskey(ENV, "JULIA_VE_ARGS") && ENV["JULIA_VE_ARGS"] == "1"
         if job.source.kernel
