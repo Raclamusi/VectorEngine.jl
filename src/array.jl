@@ -386,4 +386,4 @@ Base.reinterpret(::typeof(reshape), ::Type{T}, A::VEArray{S,N}) where {T,S,N} =
 context(a::Base.ReinterpretArray) = context(parent(a))
 
 Base.unsafe_convert(::Type{VEPtr{T}}, a::Base.ReinterpretArray{T,N,S} where N) where {T,S} =
-  VPEtr{T}(Base.unsafe_convert(VEPtr{S}, parent(a)))
+  VEPtr{T}(Base.unsafe_convert(VEPtr{S}, parent(a)))
