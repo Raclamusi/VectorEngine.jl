@@ -59,9 +59,9 @@ Base.unaliascopy(A::VEArray) = copy(A)
 
 ## convenience constructors
 
-VEVector{T} = VEArray{T,1}
-VEMatrix{T} = VEArray{T,2}
-VEVecOrMat{T} = Union{VEVector{T},VEMatrix{T}}
+const VEVector{T} = VEArray{T,1}
+const VEMatrix{T} = VEArray{T,2}
+const VEVecOrMat{T} = Union{VEVector{T},VEMatrix{T}}
 
 # type and dimensionality specified, accepting dims as series of Ints
 VEArray{T,N}(::UndefInitializer, dims::Integer...) where {T,N} = VEArray{T,N}(undef, dims)
@@ -113,25 +113,26 @@ export VEDenseArray, VEDenseVector, VEDenseMatrix, VEDenseVecOrMat,
        VEStridedArray, VEStridedVector, VEStridedMatrix, VEStridedVecOrMat,
        VEWrappedArray, VEWrappedVector, VEWrappedMatrix, VEWrappedVecOrMat
 
-VEContiguousSubArray{T,N,A<:VEArray} = Base.FastContiguousSubArray{T,N,A}
+const VEContiguousSubArray{T,N} = Base.FastContiguousSubArray{T,N,<:VEArray}
 
 # dense arrays: stored contiguously in memory
-VEDenseReinterpretArray{T,N,A<:Union{VEArray,VEContiguousSubArray}} = Base.ReinterpretArray{T,N,S,A} where S
-VEDenseReshapedArray{T,N,A<:Union{VEArray,VEContiguousSubArray,VEDenseReinterpretArray}} = Base.ReshapedArray{T,N,A}
-DenseSubVEArray{T,N,A<:Union{VEArray,VEDenseReshapedArray,VEDenseReinterpretArray}} = Base.FastContiguousSubArray{T,N,A}
-VEDenseArray{T,N} = Union{VEArray{T,N}, DenseSubVEArray{T,N}, VEDenseReshapedArray{T,N}, VEDenseReinterpretArray{T,N}}
-VEDenseVector{T} = VEDenseArray{T,1}
-VEDenseMatrix{T} = VEDenseArray{T,2}
-VEDenseVecOrMat{T} = Union{VEDenseVector{T}, VEDenseMatrix{T}}
+const VEDenseNonReshapedReinterpretArray{T,N} = Base.NonReshapedReinterpretArray{T,N,S,<:Union{VEArray,VEContiguousSubArray}} where S
+const VEDenseReshapedReinterpretArray{T,N} = Base.ReshapedReinterpretArray{T,N,S,<:Union{VEArray,VEContiguousSubArray}} where S
+const VEDenseReinterpretArray{T,N} = Union{VEDenseNonReshapedReinterpretArray{T,N}, VEDenseReshapedReinterpretArray{T,N}}
+const VEDenseReshapedArray{T,N} = Base.ReshapedArray{T,N,<:Union{VEArray,VEContiguousSubArray,VEDenseReinterpretArray}}
+const DenseSubVEArray{T,N} = Base.FastContiguousSubArray{T,N,<:Union{VEArray,VEDenseReshapedArray,VEDenseReinterpretArray}}
+const VEDenseArray{T,N} = Union{VEArray{T,N}, DenseSubVEArray{T,N}, VEDenseReshapedArray{T,N}, VEDenseReinterpretArray{T,N}}
+const VEDenseVector{T} = VEDenseArray{T,1}
+const VEDenseMatrix{T} = VEDenseArray{T,2}
+const VEDenseVecOrMat{T} = Union{VEDenseVector{T}, VEDenseMatrix{T}}
 
 # strided arrays
-VEStridedSubArray{T,N,A<:Union{VEArray,VEDenseReshapedArray,VEDenseReinterpretArray},
-                  I<:Tuple{Vararg{Union{Base.RangeIndex, Base.ReshapedUnitRange,
-                                        Base.AbstractCartesianIndex}}}} = SubArray{T,N,A,I}
-VEStridedArray{T,N} = Union{VEArray{T,N}, VEStridedSubArray{T,N}, VEDenseReshapedArray{T,N}, VEDenseReinterpretArray{T,N}}
-VEStridedVector{T} = VEStridedArray{T,1}
-VEStridedMatrix{T} = VEStridedArray{T,2}
-VEStridedVecOrMat{T} = Union{VEStridedVector{T}, VEStridedMatrix{T}}
+const VEStridedSubArray{T,N} = SubArray{T,N,<:Union{VEArray,VEDenseReshapedArray,VEDenseReinterpretArray},
+                                        <:Tuple{Vararg{Union{Base.RangeIndex, Base.ReshapedUnitRange,Base.AbstractCartesianIndex}}}}
+const VEStridedArray{T,N} = Union{VEArray{T,N}, VEStridedSubArray{T,N}, VEDenseReshapedArray{T,N}, VEDenseReinterpretArray{T,N}}
+const VEStridedVector{T} = VEStridedArray{T,1}
+const VEStridedMatrix{T} = VEStridedArray{T,2}
+const VEStridedVecOrMat{T} = Union{VEStridedVector{T}, VEStridedMatrix{T}}
 
 Base.pointer(x::VEStridedArray{T}) where {T} = Base.unsafe_convert(VEPtr{T}, x)
 @inline function Base.pointer(x::VEStridedArray{T}, i::Integer) where T
@@ -139,10 +140,10 @@ Base.pointer(x::VEStridedArray{T}) where {T} = Base.unsafe_convert(VEPtr{T}, x)
 end
 
 # wrapped arrays: can be used in kernels
-VEWrappedArray{T,N} = Union{VEArray{T,N}, WrappedArray{T,N,VEArray,VEArray{T,N}}}
-VEWrappedVector{T} = VEWrappedArray{T,1}
-VEWrappedMatrix{T} = VEWrappedArray{T,2}
-VEWrappedVecOrMat{T} = Union{VEWrappedVector{T}, VEWrappedMatrix{T}}
+const VEWrappedArray{T,N} = Union{VEArray{T,N}, WrappedArray{T,N,VEArray,VEArray{T,N}}}
+const VEWrappedVector{T} = VEWrappedArray{T,1}
+const VEWrappedMatrix{T} = VEWrappedArray{T,2}
+const VEWrappedVecOrMat{T} = Union{VEWrappedVector{T}, VEWrappedMatrix{T}}
 
 
 ## interop with other arrays
@@ -193,9 +194,13 @@ function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::SubArray{T
   VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr + (Base.first_index(a)-1)*sizeof(T)))
 end
 
-# function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseArray{T,N}) where {T,N}
-#   VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr))
-# end
+function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseReshapedArray{T,N}) where {T,N}
+  VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr))
+end
+
+function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseReinterpretArray{T,N}) where {T,N}
+  VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr))
+end
 
 Adapt.adapt_storage(::Adaptor, xs::VEArray{T,N}) where {T,N} =
   Base.unsafe_convert(VEDeviceArray{T,N,AS.Global}, xs)
@@ -360,6 +365,9 @@ end
 
 ## reshape
 
+Base.reshape(A::VEArray{T,N}, dims::Dims{M}) where {T,N,M} =
+    Base.@invoke reshape(A::AbstractArray{T,N}, dims::Dims{M})
+
 #device(a::Base.ReshapedArray) = device(parent(a))
 context(a::Base.ReshapedArray) = context(parent(a))
 
@@ -368,6 +376,11 @@ Base.unsafe_convert(::Type{VEPtr{T}}, a::Base.ReshapedArray{T}) where {T} =
 
 
 ## reinterpret
+
+Base.reinterpret(::Type{T}, A::VEArray{S,N}) where {T,S,N} =
+    Base.@invoke reinterpret(T::Type{T}, A::AbstractArray{S,N})
+Base.reinterpret(::typeof(reshape), ::Type{T}, A::VEArray{S,N}) where {T,S,N} =
+    Base.@invoke reinterpret(reshape::typeof(reshape), T::Type{T}, A::AbstractArray{S,N})
 
 #device(a::Base.ReinterpretArray) = device(parent(a))
 context(a::Base.ReinterpretArray) = context(parent(a))
