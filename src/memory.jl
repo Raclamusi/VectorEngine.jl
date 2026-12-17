@@ -253,6 +253,9 @@ for T in [Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Float32, Flo
     end
 end
 
+set!(ptr::VEPtr{Bool}, value::Bool, len::Integer; async::Bool=false, stream::Union{Nothing,VEStream}=nothing) =
+    set!(reinterpret(VEPtr{UInt8}, ptr), UInt8(value), len; async, stream)
+
 
 ## copy operations
 
