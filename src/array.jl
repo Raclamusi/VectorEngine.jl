@@ -196,13 +196,11 @@ function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::SubArray{T
   VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr + (Base.first_index(a)-1)*sizeof(T)))
 end
 
-function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseReshapedArray{T,N}) where {T,N}
-  VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr))
-end
+Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseReshapedArray{T,N}) where {T,N} =
+  Base.unsafe_convert(VEDeviceArray{T,N,AS.Global}, parent(a))
 
-function Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseReinterpretArray{T,N}) where {T,N}
-  VEDeviceArray{T,N,AS.Global}(size(a), reinterpret(LLVMPtr{T,AS.Global}, parent(a).buf.ptr))
-end
+Base.unsafe_convert(::Type{VEDeviceArray{T,N,AS.Global}}, a::VEDenseReinterpretArray{T,N}) where {T,N} =
+  Base.unsafe_convert(VEDeviceArray{T,N,AS.Global}, parent(a))
 
 Adapt.adapt_storage(::Adaptor, xs::VEArray{T,N}) where {T,N} =
   Base.unsafe_convert(VEDeviceArray{T,N,AS.Global}, xs)
