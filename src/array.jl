@@ -90,7 +90,9 @@ for (ctor, tvars) in (:VEArray => (), :(VEArray{T}) => (:T,), :(VEArray{T,N}) =>
 end
 
 Base.similar(a::VEArray{T,N}) where {T,N} = VEArray{T,N}(undef, size(a))
+Base.similar(a::VEArray{T}, dims::Dims{N}) where {T,N} = VEArray{T,N}(undef, dims)
 Base.similar(a::VEArray{T}, dims::NTuple{N,Integer}) where {T,N} = VEArray{T,N}(undef, dims)
+Base.similar(a::VEArray, ::Type{T}, dims::Dims{N}) where {T,N} = VEArray{T,N}(undef, dims)
 Base.similar(a::VEArray, ::Type{T}, dims::NTuple{N,Integer}) where {T,N} = VEArray{T,N}(undef, dims)
 
 function Base.copy(a::VEArray{T,N}) where {T,N}
