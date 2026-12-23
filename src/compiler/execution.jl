@@ -671,6 +671,19 @@ function vefunction(f::Core.Function, tt::Type=Tuple{}; name=nothing, device=dev
     GPUCompiler.cached_compilation(cache, job, vefunction_compile, vefunction_link)::HostKernel{f,tt}
 end
 
+const VEO_MAX_SYMBOL_BYTES = 255
+
+function shorten_function_names!(mod::LLVM.Module)
+    for f in collect(functions(mod))
+        (LLVM.isdeclaration(f) || LLVM.isintrinsic(f)) && continue
+        old_name = LLVM.name(f)
+        length(old_name) <= VEO_MAX_SYMBOL_BYTES && continue
+        prefix = first(old_name, VEO_MAX_SYMBOL_BYTES - 17)
+        suffix = string(hash(old_name), base=16, pad=16)
+        LLVM.name!(f, prefix * "_" * suffix)
+    end
+end
+
 const vefunction_cache = Dict{UInt,Dict{UInt,Any}}()
 
 function vefunction_compile(@nospecialize(job::CompilerJob))
@@ -678,6 +691,7 @@ function vefunction_compile(@nospecialize(job::CompilerJob))
     method_instance, mi_meta = GPUCompiler.emit_julia(job)
     ir, ir_meta = GPUCompiler.emit_llvm(job, method_instance; ctx=JuliaContext())
     kernel = ir_meta.entry
+    shorten_function_names!(ir)
     if haskey(ENV, "JULIA_VE_IR") && ENV["JULIA_VE_IR"] == "1"
         @show ir
     end
